@@ -1,0 +1,40 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{d}/documents {
+    function signedIn() { return request.auth != null; }
+    function hasUser() { return signedIn() && exists(/databases/$(d)/documents/users/$(request.auth.uid)); }
+    function isAdmin() { return hasUser() && get(/databases/$(d)/documents/users/$(request.auth.uid)).data.role == 'admin'; }
+    function noOwner() { return !exists(/databases/$(d)/documents/meta/owner); }
+    // first set-up: the first person creates the owner account, their user doc and their login in one batch
+    function firstSetup() { return signedIn() && noOwner() && existsAfter(/databases/$(d)/documents/meta/owner); }
+
+    match /meta/owner {
+      allow get: if true;
+      allow create: if signedIn() && noOwner() && request.resource.data.uid == request.auth.uid
+        && getAfter(/databases/$(d)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+    // username -> internal email, needed before signing in
+    match /logins/{u} {
+      allow get: if true;
+      allow write: if isAdmin() || (firstSetup() && request.resource.data.uid == request.auth.uid);
+    }
+    match /users/{uid} {
+      allow read: if hasUser() || (signedIn() && uid == request.auth.uid);
+      allow write: if isAdmin() || (firstSetup() && uid == request.auth.uid && request.resource.data.role == 'admin');
+    }
+    // coupon sets and codes: only back office can create, edit or delete
+    match /sets/{id} {
+      allow read: if hasUser();
+      allow write: if isAdmin();
+    }
+    // sales and use records: every staff account can record uses
+    match /state/{id} {
+      allow read: if hasUser();
+      allow update: if hasUser();
+      allow create, delete: if isAdmin();
+    }
+    match /settings/{id} {
+      allow read, write: if hasUser();
+    }
+  }
+}
